@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: 101-okey-plus
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
