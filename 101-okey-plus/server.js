@@ -15,7 +15,6 @@ const COLORS = ['red', 'blue', 'black', 'yellow'];
 const BOT_NAMES = ['Bot Ahmet', 'Bot Zeynep', 'Bot Mehmet', 'Bot Elif'];
 const uid = () => crypto.randomBytes(8).toString('hex');
 
-// --- DESTE VE TAŞ YARDIMCILARI ---
 function createDeck() {
   const deck = [];
   let id = 1;
@@ -40,10 +39,6 @@ function isOkey(tile, game) {
   return tile.s === game.okey.s && tile.n === game.okey.n;
 }
 
-function isWild(tile, game) {
-  return isOkey(tile, game) || tile.s === 'fake';
-}
-
 function getEffectiveTile(tile, game) {
   if (tile.s === 'fake') return { s: game.okey.s, n: game.okey.n };
   return { s: tile.s, n: tile.n };
@@ -53,7 +48,6 @@ function sortHand(hand) {
   return hand.sort((a, b) => COLORS.indexOf(a.s) - COLORS.indexOf(b.s) || a.n - b.n || a.id - b.id);
 }
 
-// --- GERÇEK 101 PER VE PUAN DOĞRULAMA ---
 function evaluateMeld(tiles, game) {
   if (!Array.isArray(tiles) || tiles.length < 3) return null;
 
@@ -66,20 +60,14 @@ function evaluateMeld(tiles, game) {
   const fixed = mapped.filter(m => !m.wild);
   if (fixed.length === 0) return null;
 
-  // 1) AYNI SAYI FARKLI RENK (SET / GRUP)
   const targetNum = fixed[0].n;
   if (fixed.every(m => m.n === targetNum) && tiles.length <= 4) {
     const usedColors = new Set(fixed.map(m => m.s));
     if (usedColors.size === fixed.length) {
-      return {
-        valid: true,
-        type: 'set',
-        points: targetNum * tiles.length
-      };
+      return { valid: true, type: 'set', points: targetNum * tiles.length };
     }
   }
 
-  // 2) AYNI RENK ARDIŞIK SAYI (RUN / SERİ)
   const targetSuit = fixed[0].s;
   if (fixed.every(m => m.s === targetSuit) && tiles.length <= 13) {
     const fixedNums = fixed.map(m => m.n).sort((a, b) => a - b);
@@ -98,14 +86,8 @@ function evaluateMeld(tiles, game) {
         }
         if (bestStart !== null) {
           let sum = 0;
-          for (let i = 0; i < tiles.length; i++) {
-            sum += bestStart + i;
-          }
-          return {
-            valid: true,
-            type: 'run',
-            points: sum
-          };
+          for (let i = 0; i < tiles.length; i++) sum += bestStart + i;
+          return { valid: true, type: 'run', points: sum };
         }
       }
     }
@@ -123,7 +105,6 @@ function isValidPair(tiles, game) {
   return ea.s === eb.s && ea.n === eb.n;
 }
 
-// --- OYUN DURUMU OLUŞTURMA ---
 function makeGame(room) {
   let deck = createDeck();
   let indicator = deck.pop();
@@ -143,21 +124,21 @@ function makeGame(room) {
 
   players.forEach((p, idx) => {
     const count = idx === 0 ? 22 : 21;
-    for (let k = 0; k < count; k++) {
-      p.hand.push(deck.pop());
-    }
+    for (let k = 0; k < count; k++) p.hand.push(deck.pop());
     sortHand(p.hand);
   });
 
   return {
     players,
     deck,
-    discard: [],
+    discardsBySeat: [[], [], [], []], // Her koltuğun kendi attığı taş yığını
+    lastDiscardSeat: null,
     indicator,
     okey,
     turn: 0,
     phase: 'play',
     tookDiscardTile: null,
+    tookFromSeat: null,
     table: [],
     finished: false,
     winner: null,
@@ -183,7 +164,8 @@ function getRoomState(room) {
       turn: g.turn,
       phase: g.phase,
       deckCount: g.deck.length,
-      discard: g.discard.slice(-1)[0] || null,
+      seatDiscards: g.discardsBySeat.map(arr => arr.slice(-1)[0] || null),
+      lastDiscardSeat: g.lastDiscardSeat,
       tookDiscardTile: g.tookDiscardTile,
       indicator: g.indicator,
       okey: g.okey,
@@ -223,6 +205,8 @@ function finishRound(room, winner, endedByOkeyDiscard = false, deckEmpty = false
   for (const p of g.players) {
     if (winner && p.id === winner.id && !deckEmpty) {
       p.score -= 101 * multiplier;
+      const rp = room.players.find(x => x.id === p.id);
+      if (rp) rp.score = p.score;
       continue;
     }
 
@@ -253,7 +237,7 @@ function finishRound(room, winner, endedByOkeyDiscard = false, deckEmpty = false
   }
 }
 
-// --- BOT YAPAY ZEKA MOTORU ---
+// --- BOT YAPAY ZEKA ---
 function findBestMeldsForBot(hand, game) {
   const usedIds = new Set();
   const melds = [];
@@ -401,22 +385,26 @@ function scheduleBotIfNeeded(room) {
   setTimeout(() => {
     if (!room.game || room.game.finished) return;
     const game = room.game;
-    const bot = game.players[game.turn];
+    const botSeat = game.turn;
+    const bot = game.players[botSeat];
     if (!bot || !bot.isBot) return;
 
     if (game.phase === 'draw') {
-      const topDiscard = game.discard[game.discard.length - 1];
+      const prevSeat = (botSeat + 3) % 4;
+      const prevPile = game.discardsBySeat[prevSeat];
+      const topDiscard = prevPile[prevPile.length - 1];
       let tookFromDiscard = false;
 
       if (!bot.opened && topDiscard) {
         const testHand = [...bot.hand, topDiscard];
         const sim = findBestMeldsForBot(testHand, game);
         if (sim.totalPoints >= 101 && sim.usedIds.has(topDiscard.id)) {
-          game.discard.pop();
+          prevPile.pop();
           bot.hand.push(topDiscard);
           game.tookDiscardTile = topDiscard.id;
+          game.tookFromSeat = prevSeat;
           tookFromDiscard = true;
-          game.history.push(`${bot.name} yerden taş aldı.`);
+          game.history.push(`${bot.name} yandan taş aldı.`);
         }
       }
 
@@ -428,7 +416,7 @@ function scheduleBotIfNeeded(room) {
           return;
         }
         bot.hand.push(drawn);
-        game.history.push(`${bot.name} desteden taş çekti.`);
+        game.history.push(`${bot.name} ortadan taş çekti.`);
       }
       sortHand(bot.hand);
       game.phase = 'play';
@@ -440,6 +428,7 @@ function scheduleBotIfNeeded(room) {
       bot.opened = true;
       bot.openType = 'normal';
       game.tookDiscardTile = null;
+      game.tookFromSeat = null;
       for (const m of analysis.melds) {
         game.table.push({
           owner: bot.name,
@@ -489,7 +478,8 @@ function scheduleBotIfNeeded(room) {
     const discardTile = chooseBotDiscard(bot.hand, postAnalysis.usedIds, game);
     const idx = bot.hand.findIndex(t => t.id === discardTile.id);
     const [thrown] = bot.hand.splice(idx, 1);
-    game.discard.push(thrown);
+    game.discardsBySeat[botSeat].push(thrown);
+    game.lastDiscardSeat = botSeat;
 
     if (bot.hand.length === 0) {
       finishRound(room, bot, isOkey(thrown, game), false);
@@ -499,6 +489,7 @@ function scheduleBotIfNeeded(room) {
       game.turn = (game.turn + 1) % 4;
       game.phase = 'draw';
       game.tookDiscardTile = null;
+      game.tookFromSeat = null;
     }
 
     sortHand(bot.hand);
@@ -515,7 +506,7 @@ io.on('connection', socket => {
     const token = uid();
     const player = {
       id: token,
-      name: String(name || 'Oyuncu').trim().slice(0, 18),
+      name: String(name || 'Oyuncu').trim().slice(0, 16),
       isBot: false,
       connected: true,
       socket: socket.id,
@@ -560,7 +551,7 @@ io.on('connection', socket => {
     const id = uid();
     const player = {
       id,
-      name: String(name || 'Oyuncu').trim().slice(0, 18),
+      name: String(name || 'Oyuncu').trim().slice(0, 16),
       isBot: false,
       connected: true,
       socket: socket.id,
@@ -640,16 +631,21 @@ io.on('connection', socket => {
     const room = rooms.get(socket.data?.room);
     if (!room?.game || room.game.finished) return;
     const g = room.game;
-    const p = g.players[g.turn];
+    const mySeat = g.turn;
+    const p = g.players[mySeat];
     if (p.id !== socket.data.playerId) return socket.emit('errorMsg', 'Sıra sende değil.');
     if (g.phase !== 'draw') return socket.emit('errorMsg', 'Zaten taş çektin.');
-    if (g.discard.length === 0) return socket.emit('errorMsg', 'Yandan alınacak taş yok.');
 
-    const tile = g.discard.pop();
+    const prevSeat = (mySeat + 3) % 4;
+    const prevPile = g.discardsBySeat[prevSeat];
+    if (!prevPile || prevPile.length === 0) return socket.emit('errorMsg', 'Solundaki oyuncunun attığı taş yok.');
+
+    const tile = prevPile.pop();
     p.hand.push(tile);
     sortHand(p.hand);
     g.phase = 'play';
     g.tookDiscardTile = p.opened ? null : tile.id;
+    g.tookFromSeat = p.opened ? null : prevSeat;
     g.history.push(`${p.name} yandan taş aldı.`);
     sendHands(room);
     broadcast(room);
@@ -665,8 +661,10 @@ io.on('connection', socket => {
     const idx = p.hand.findIndex(t => t.id === g.tookDiscardTile);
     if (idx !== -1) {
       const [returned] = p.hand.splice(idx, 1);
-      g.discard.push(returned);
+      const targetSeat = g.tookFromSeat !== null ? g.tookFromSeat : (g.turn + 3) % 4;
+      g.discardsBySeat[targetSeat].push(returned);
       g.tookDiscardTile = null;
+      g.tookFromSeat = null;
       g.phase = 'draw';
       p.score += 101;
       const rp = room.players.find(x => x.id === p.id);
@@ -723,6 +721,7 @@ io.on('connection', socket => {
 
     p.opened = true;
     g.tookDiscardTile = null;
+    g.tookFromSeat = null;
     const idSet = new Set(allIds);
     p.hand = p.hand.filter(t => !idSet.has(t.id));
     sortHand(p.hand);
@@ -793,9 +792,10 @@ io.on('connection', socket => {
     const room = rooms.get(socket.data?.room);
     if (!room?.game || room.game.finished) return;
     const g = room.game;
-    const p = g.players[g.turn];
+    const mySeat = g.turn;
+    const p = g.players[mySeat];
     if (p.id !== socket.data.playerId) return socket.emit('errorMsg', 'Sıra sende değil.');
-    if (g.phase !== 'play') return socket.emit('errorMsg', 'Önce desteden veya yandan taş çekmelisin.');
+    if (g.phase !== 'play') return socket.emit('errorMsg', 'Önce ortadan veya yandan taş çekmelisin.');
     if (g.tookDiscardTile) {
       return socket.emit('errorMsg', 'Yandan taş aldın! Önce elini açmalı ya da taşı geri koymalısın.');
     }
@@ -804,7 +804,8 @@ io.on('connection', socket => {
     if (idx < 0) return socket.emit('errorMsg', 'Taş elinde yok.');
 
     const [thrown] = p.hand.splice(idx, 1);
-    g.discard.push(thrown);
+    g.discardsBySeat[mySeat].push(thrown);
+    g.lastDiscardSeat = mySeat;
 
     const threwOkey = isOkey(thrown, g);
     if (threwOkey && p.hand.length > 0) {
@@ -851,4 +852,4 @@ setInterval(() => {
 }, 60000);
 
 const port = process.env.PORT || 3000;
-server.listen(port, () => console.log('101 Okey Plus Server aktif: ' + port));
+server.listen(port, () => console.log('101 Okey Plus v3 Server aktif: ' + port));
